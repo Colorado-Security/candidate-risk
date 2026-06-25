@@ -59,7 +59,7 @@ Score state is maintained in separate `useState` hooks (`scores` for example, `b
 
 ## Security constraints
 
-The CSP header (`Content-Security-Policy`) allows only `cdnjs.cloudflare.com` for scripts, with `worker-src 'none'` and `upgrade-insecure-requests`. Do not add inline `eval`, dynamic imports, or external script sources without updating the CSP. All script content must remain inline (current CSP uses `'unsafe-inline'` for scripts). The `referrer`, cache-busting meta tags, and `Permissions-Policy` are intentional — preserve them.
+The CSP header (`Content-Security-Policy`) allows only `cdnjs.cloudflare.com` for scripts, with `worker-src 'none'` and `upgrade-insecure-requests`. The inline script block is allowed via a SHA-384 hash (`'sha384-...'`) rather than `'unsafe-inline'`. **If you modify the inline `<script>` block, you must recompute the hash and update the CSP meta tag.** Use: `python3 -c "import hashlib,base64,re; c=open('Candidate_Risk_Dashboard.html').read(); m=re.search(r'<script>(.+?)</script>',c,re.DOTALL); print('sha384-'+base64.b64encode(hashlib.sha384(m.group(1).encode()).digest()).decode())"`. Do not add inline `eval`, dynamic imports, or external script sources without updating the CSP. The `referrer`, cache-busting meta tags, and `Permissions-Policy` are intentional — preserve them.
 
 URL encoding uses `TextEncoder`/`TextDecoder` (not the deprecated `escape`/`unescape`). All string fields decoded from review links pass through `safeStr()` — a validation helper that enforces type and length caps. Do not bypass it.
 
