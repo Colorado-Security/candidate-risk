@@ -1,21 +1,26 @@
 {
-  "name": "canddiate-risk",
+  "name": "candidate-risk",
   "version": "1.0.0",
-  "description": "",
+  "description": "Single-file HTML tool for candidate fraud risk assessment",
   "main": "index.js",
   "scripts": {
     "lint": "npm run lint:html && npm run lint:js && npm run lint:actions",
     "lint:html": "htmlhint Candidate_Risk_Dashboard.html",
-    "lint:js": "eslint Candidate_Risk_Dashboard.html",
-    "lint:actions": "actionlint"
+    "lint:js": "eslint Candidate_Risk_Dashboard.html tests playwright.config.js",
+    "lint:actions": "actionlint",
+    "test": "playwright test"
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
+  "license": "MIT",
   "type": "commonjs",
+  "engines": {
+    "node": ">=18"
+  },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "eslint": "^10.5.0",
+    "@playwright/test": "^1.61.1",
+    "eslint": "^10.6.0",
     "eslint-plugin-html": "^8.1.4",
     "globals": "^17.7.0",
     "htmlhint": "^1.9.2"

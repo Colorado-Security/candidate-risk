@@ -13,20 +13,22 @@ Install these tools before working on the project:
 ## First-time setup
 
 ```bash
-npm install          # install HTMLHint, ESLint, and plugins
-pre-commit install   # activate the pre-commit hook
+npm install                      # install HTMLHint, ESLint, Playwright, and plugins
+npx playwright install chromium  # install the browser used by the smoke tests
+pre-commit install               # activate the pre-commit hook
 ```
 
-## Linting
+## Linting & tests
 
 ```bash
 npm run lint           # all linters (HTML + JS + Actions)
 npm run lint:html      # HTMLHint only
 npm run lint:js        # ESLint only
 npm run lint:actions   # actionlint only
+npm test               # Playwright smoke tests
 ```
 
-The pre-commit hook runs all linters automatically on every commit.
+The pre-commit hook runs the linters automatically on every commit. Lint and tests also run in CI on every push and pull request (`.github/workflows/ci.yml`).
 
 ## Cutting a release
 
