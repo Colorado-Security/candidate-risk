@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha384-35g7LmTmvLbdqe6kASRvJrVawJW+PJsw/5alwQncUBPx0TQGsZz557KkoBN9e1Kr' https://cdnjs.cloudflare.com/; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; frame-src 'none'; form-action 'none'; object-src 'none'; base-uri 'self'; worker-src 'none'; upgrade-insecure-requests;">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha384-sB7k6hye9I5DmlLyBL/QjD9cgNZGX/kvt8n/cMKCHoiDD2gX40UJ9br6tcibqcDy' https://cdnjs.cloudflare.com/; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; frame-src 'none'; form-action 'none'; object-src 'none'; base-uri 'self'; worker-src 'none'; upgrade-insecure-requests;">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow, noarchive, nocache">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate, max-age=0">
@@ -85,7 +85,41 @@ const EXAMPLE_SCORES = {digital_footprint:20,employer_verification:15,resume_aut
 
 const CATEGORY_MAX = CATEGORIES.reduce(function(a,c){return a+c.max;},0);
 
-function getRiskTier(score){ return RISK_TIERS.find(t=>score<=t.max)||RISK_TIERS[RISK_TIERS.length-1]; }
+function getRiskTier(score){ if(typeof score!=='number'||!Number.isFinite(score)) score=0; return RISK_TIERS.find(t=>score<=t.max)||RISK_TIERS[RISK_TIERS.length-1]; }
+
+// --- validation + shared helpers ---
+var MAX_REVIEWS=50;               // cap decoded reviewers (untrusted ?r= DoS guard)
+var reviewIdSeq=0;                // stable per-review id source for React keys
+
+// Clamp a decoded score to a value the UI could have produced; anything else
+// (non-number, NaN/Infinity, out-of-range, non-level) becomes the -1 "not
+// assessed" sentinel. Blocks aggregate poisoning from crafted review links.
+function safeScore(cat,v){
+  if(typeof v!=='number'||!Number.isFinite(v)) return -1;
+  for(var i=0;i<cat.levels.length;i++){ if(cat.levels[i].score===v) return v; }
+  return -1;
+}
+
+// Bar color from a 0..1 fraction — shared by CategoryCard / PanelCategoryCard.
+function barColorFor(pct){ return pct>=0.8?"#dc2626":pct>=0.5?"#ca8a04":pct>0?"#3b82f6":"#22c55e"; }
+
+// Reviewer display label with stable fallback.
+function reviewerLabel(r,i){ return r.assessor||r.name||("Reviewer "+(i+1)); }
+
+// Local calendar date as YYYY-MM-DD, independent of locale formatting.
+function todayISO(){ var d=new Date(); return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); }
+
+// Build the URL payload for a review-shaped object {name,role,assessor,date,scores}.
+function reviewToPayload(r){ return {v:1,n:r.name,ro:r.role,a:r.assessor,d:r.date,s:compactScores(r.scores)}; }
+
+// All review codes from a pasted panel URL (multi ?r=) or a single bare code.
+function extractAllCodes(raw){
+  var s=(raw||"").trim();
+  var qIdx=s.indexOf("?");
+  if(qIdx===-1) return [s];
+  var codes=new URLSearchParams(s.slice(qIdx+1)).getAll("r");
+  return codes.length>0?codes:[s];
+}
 
 // --- URL encode/decode utilities ---
 
@@ -109,11 +143,12 @@ function decodeReview(raw){
     var binary=atob(b64+pad);
     var bytes=new Uint8Array(Array.from(binary,function(c){return c.charCodeAt(0);}));
     var obj=JSON.parse(new TextDecoder().decode(bytes));
-    if(!obj||typeof obj.s!=='object') return null;
+    if(!obj||typeof obj.s!=='object'||obj.s===null) return null;
     var safeStr=function(v,max){return typeof v==='string'?v.slice(0,max):'';};
+    var safeDate=function(v){var s=safeStr(v,10);return /^\d{4}-\d{2}-\d{2}$/.test(s)?s:'';};
     var fullScores={};
-    CATEGORIES.forEach(function(c){fullScores[c.id]=obj.s[c.id]!==undefined?obj.s[c.id]:-1;});
-    return {v:obj.v||1,name:safeStr(obj.n,200),role:safeStr(obj.ro,200),assessor:safeStr(obj.a,200),date:safeStr(obj.d,10),scores:fullScores};
+    CATEGORIES.forEach(function(c){fullScores[c.id]=safeScore(c,obj.s[c.id]);});
+    return {id:'rv'+(++reviewIdSeq),v:obj.v||1,name:safeStr(obj.n,200),role:safeStr(obj.ro,200),assessor:safeStr(obj.a,200),date:safeDate(obj.d),scores:fullScores};
   }catch(_){return null;} // eslint-disable-line no-unused-vars
 }
 
@@ -182,9 +217,35 @@ function MiniBar({score,max,color}){
   );
 }
 
+// Stage filter tabs — shared by the assess/example grid and Panel View.
+function StageTabs({selected,onSelect}){
+  return [["all","All Stages"],["prescreen","Prescreen"],["interview","Interview"],["offer","Offer"],["background","Background Check"]].map(function(pair){
+    var val=pair[0],label=pair[1];
+    return e("button",{key:val,onClick:function(){onSelect(val);},style:{padding:"6px 14px",borderRadius:6,border:"1px solid #334155",background:selected===val?"#1e40af":"#0f172a",color:selected===val?"#fff":"#94a3b8",cursor:"pointer",fontSize:13,fontWeight:600,transition:"all 0.15s"}},label);
+  });
+}
+
+// Shared risk-summary banner (gauge + tier pill + action). `badge` sits beside
+// the tier pill, `right` is the trailing stat column, children fill the middle.
+function RiskSummary(props){
+  var tier=props.tier;
+  return e("div",{style:{display:"grid",gridTemplateColumns:"auto 1fr auto",gap:32,alignItems:"center",background:"linear-gradient(135deg, "+tier.bg+"11, "+tier.bg+"08)",border:"1px solid "+tier.color+"33",borderRadius:14,padding:"20px 28px",marginBottom:props.marginBottom}},
+    e(GaugeRing,{score:props.score,max:props.max}),
+    e("div",null,
+      e("div",{style:{display:"flex",alignItems:"center",gap:12,marginBottom:6}},
+        e("span",{style:{display:"inline-block",padding:"4px 14px",borderRadius:20,background:tier.color,color:"#fff",fontSize:13,fontWeight:800,letterSpacing:"0.05em"}},tier.level+" RISK"),
+        props.badge
+      ),
+      e("p",{style:{fontSize:14,color:"#cbd5e1",lineHeight:1.5}},tier.action),
+      props.children
+    ),
+    props.right
+  );
+}
+
 function CategoryCard({cat,score,onChange,isExample,note,onNoteChange}){
   var pct=cat.max>0?Math.max(0,score)/cat.max:0;
-  var barColor=score<0?"#475569":pct>=0.8?"#dc2626":pct>=0.5?"#ca8a04":pct>0?"#3b82f6":"#22c55e";
+  var barColor=score<0?"#475569":barColorFor(pct);
   return e("div",{style:{background:"#0f172a",border:"1px solid "+(pct>=0.8?"#dc262644":"#1e293b"),borderRadius:10,padding:"16px 18px",display:"flex",flexDirection:"column",gap:10}},
     e("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}},
       e("div",null,
@@ -270,9 +331,9 @@ function InstructionsModal({onClose}){
 
 function PanelImport({panelInput,setPanelInput,panelInputError,setPanelInputError,panelReviews,onAddReview,onRemoveReview}){
   function handleAdd(){
-    var decoded=decodeReview(panelInput);
-    if(!decoded){setPanelInputError("Invalid review code. Paste the full link or the code portion after ?r=");return;}
-    onAddReview(decoded);
+    var decodedList=extractAllCodes(panelInput).slice(0,MAX_REVIEWS).map(decodeReview).filter(Boolean);
+    if(decodedList.length===0){setPanelInputError("Invalid review code. Paste the full link or the code portion after ?r=");return;}
+    decodedList.forEach(onAddReview);
     setPanelInput("");
     setPanelInputError("");
   }
@@ -287,8 +348,8 @@ function PanelImport({panelInput,setPanelInput,panelInputError,setPanelInputErro
     panelInputError?e("div",{style:{color:"#f87171",fontSize:12,marginBottom:10}},panelInputError):null,
     panelReviews.length>0?e("div",{style:{display:"flex",flexWrap:"wrap",gap:8,marginTop:panelInputError?0:12}},
       panelReviews.map(function(r,i){
-        var label=r.assessor||r.name||("Reviewer "+(i+1));
-        return e("div",{key:i,style:{display:"flex",alignItems:"center",gap:6,padding:"4px 10px 4px 14px",borderRadius:20,background:"#1e293b",border:"1px solid #334155",fontSize:12,color:"#e2e8f0"}},
+        var label=reviewerLabel(r,i);
+        return e("div",{key:r.id,style:{display:"flex",alignItems:"center",gap:6,padding:"4px 10px 4px 14px",borderRadius:20,background:"#1e293b",border:"1px solid #334155",fontSize:12,color:"#e2e8f0"}},
           e("span",null,label),
           e("button",{onClick:function(){onRemoveReview(i);},"aria-label":"Remove reviewer",style:{background:"none",border:"none",color:"#64748b",cursor:"pointer",fontSize:15,lineHeight:1,padding:"0 2px"}},"×")
         );
@@ -300,27 +361,20 @@ function PanelImport({panelInput,setPanelInput,panelInputError,setPanelInputErro
 function PanelSummary({agg,reviews}){
   var displayScore=Math.round(agg.compositeScore);
   var tier=getRiskTier(displayScore);
-  return e("div",{style:{display:"grid",gridTemplateColumns:"auto 1fr auto",gap:32,alignItems:"center",background:"linear-gradient(135deg, "+tier.bg+"11, "+tier.bg+"08)",border:"1px solid "+tier.color+"33",borderRadius:14,padding:"20px 28px",marginBottom:24}},
-    e(GaugeRing,{score:displayScore,max:agg.compositeMax}),
-    e("div",null,
-      e("div",{style:{display:"flex",alignItems:"center",gap:12,marginBottom:6}},
-        e("span",{style:{display:"inline-block",padding:"4px 14px",borderRadius:20,background:tier.color,color:"#fff",fontSize:13,fontWeight:800,letterSpacing:"0.05em"}},tier.level+" RISK"),
-        e("span",{style:{fontSize:14,color:"#94a3b8",fontWeight:500}},agg.reviewCount+" reviewer"+(agg.reviewCount!==1?"s":""))
-      ),
-      e("p",{style:{fontSize:14,color:"#cbd5e1",lineHeight:1.5}},tier.action),
-      e("div",{style:{display:"flex",gap:8,flexWrap:"wrap",marginTop:10}},
-        reviews.map(function(r,i){
-          var t=getReviewerTotal(r);
-          return e("span",{key:i,style:{fontSize:12,padding:"2px 10px",borderRadius:20,background:"#1e293b",border:"1px solid #334155",color:"#94a3b8"}},
-            (r.assessor||r.name||("Reviewer "+(i+1)))+" \u00b7 "+t.score+"/"+t.maxPossible
-          );
-        })
-      )
-    ),
-    e("div",{style:{textAlign:"center",minWidth:80}},
+  return e(RiskSummary,{score:displayScore,max:agg.compositeMax,tier:tier,marginBottom:24,
+    badge:e("span",{style:{fontSize:14,color:"#94a3b8",fontWeight:500}},agg.reviewCount+" reviewer"+(agg.reviewCount!==1?"s":"")),
+    right:e("div",{style:{textAlign:"center",minWidth:80}},
       e("div",{style:{fontSize:11,color:"#64748b",textTransform:"uppercase",letterSpacing:"0.08em",fontWeight:600,marginBottom:4}},"Panel Score"),
       e("div",{style:{fontSize:32,fontWeight:900,color:tier.color}},displayScore),
       e("div",{style:{fontSize:11,color:"#64748b"}},"/ "+agg.compositeMax)
+    )},
+    e("div",{style:{display:"flex",gap:8,flexWrap:"wrap",marginTop:10}},
+      reviews.map(function(r,i){
+        var t=getReviewerTotal(r);
+        return e("span",{key:r.id,style:{fontSize:12,padding:"2px 10px",borderRadius:20,background:"#1e293b",border:"1px solid #334155",color:"#94a3b8"}},
+          reviewerLabel(r,i)+" \u00b7 "+t.score+"/"+t.maxPossible
+        );
+      })
     )
   );
 }
@@ -341,7 +395,7 @@ function ReviewerTable({reviews,onRemoveReview}){
             var t=getReviewerTotal(r);
             var pct=t.maxPossible>0?Math.round((t.score/t.maxPossible)*100):0;
             var tier=getRiskTier(t.score);
-            return e("tr",{key:i,style:{borderBottom:"1px solid #0a1020"}},
+            return e("tr",{key:r.id,style:{borderBottom:"1px solid #0a1020"}},
               e("td",{style:{padding:"10px 16px",color:"#e2e8f0",fontWeight:600}},r.assessor||"\u2014"),
               e("td",{style:{padding:"10px 16px",color:"#94a3b8"}},r.name||"\u2014"),
               e("td",{style:{padding:"10px 16px",color:"#64748b",whiteSpace:"nowrap"}},t.score+"/"+t.maxPossible+" pts ("+pct+"%)"),
@@ -381,7 +435,7 @@ function PanelCategoryCard({cat,aggCat,reviewCount}){
 
   var avgScore=Math.round(aggCat.avg);
   var avgPct=cat.max>0?aggCat.avg/cat.max:0;
-  var barColor=avgPct>=0.8?"#dc2626":avgPct>=0.5?"#ca8a04":avgPct>0?"#3b82f6":"#22c55e";
+  var barColor=barColorFor(avgPct);
   var incon=aggCat.inconsistency;
   var spread=n>=2?(incon>=0.4?"high":incon>=0.2?"moderate":"none"):"none";
   var borderColor=spread==="high"?"#dc262644":"#1e293b";
@@ -418,9 +472,9 @@ function PanelCategoryCard({cat,aggCat,reviewCount}){
       aggCat.assessors.map(function(r,i){
         var rScore=Math.max(0,r.scores[cat.id]);
         var rPct=cat.max>0?rScore/cat.max:0;
-        var rColor=rPct>=0.8?"#dc2626":rPct>=0.5?"#ca8a04":rPct>0?"#3b82f6":"#22c55e";
-        var label=r.assessor||r.name||("R"+(i+1));
-        return e("div",{key:i,style:{display:"flex",alignItems:"center",gap:8}},
+        var rColor=barColorFor(rPct);
+        var label=reviewerLabel(r,i);
+        return e("div",{key:r.id,style:{display:"flex",alignItems:"center",gap:8}},
           e("span",{style:{fontSize:11,color:"#64748b",minWidth:80,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",flexShrink:0}},label),
           e(MiniBar,{score:rScore,max:cat.max,color:rColor})
         );
@@ -438,10 +492,7 @@ function PanelView({panelReviews,panelInput,setPanelInput,panelInputError,setPan
       e(PanelSummary,{agg:agg,reviews:panelReviews}),
       e(ReviewerTable,{reviews:panelReviews,onRemoveReview:onRemoveReview}),
       e("div",{className:"no-print",style:{display:"flex",gap:8,marginBottom:16,flexWrap:"wrap"}},
-        [["all","All Stages"],["prescreen","Prescreen"],["interview","Interview"],["offer","Offer"],["background","Background Check"]].map(function(pair){
-          var val=pair[0],label=pair[1];
-          return e("button",{key:val,onClick:function(){setPanelSelectedStage(val);},style:{padding:"6px 14px",borderRadius:6,border:"1px solid #334155",background:panelSelectedStage===val?"#1e40af":"#0f172a",color:panelSelectedStage===val?"#fff":"#94a3b8",cursor:"pointer",fontSize:13,fontWeight:600,transition:"all 0.15s"}},label);
-        })
+        e(StageTabs,{selected:panelSelectedStage,onSelect:setPanelSelectedStage})
       ),
       e("div",{style:{display:"grid",gridTemplateColumns:"repeat(auto-fill, minmax(380px, 1fr))",gap:14}},
         visibleCategories.map(function(cat){
@@ -463,7 +514,7 @@ function App(){
   var stageState=useState("all"), selectedStage=stageState[0], setSelectedStage=stageState[1];
   var notesState=useState(function(){var i={};CATEGORIES.forEach(function(c){i[c.id]="";});return i;}), notes=notesState[0], setNotes=notesState[1];
   var assessorState=useState(""), assessor=assessorState[0], setAssessor=assessorState[1];
-  var assessDateState=useState(new Date().toLocaleDateString('en-CA')), assessDate=assessDateState[0], setAssessDate=assessDateState[1];
+  var assessDateState=useState(todayISO()), assessDate=assessDateState[0], setAssessDate=assessDateState[1];
 
   var panelReviewsState=useState([]), panelReviews=panelReviewsState[0], setPanelReviews=panelReviewsState[1];
   var panelInputState=useState(""), panelInput=panelInputState[0], setPanelInput=panelInputState[1];
@@ -473,7 +524,7 @@ function App(){
 
   // On mount: read ?r= params and load panel if present
   useEffect(function(){
-    var codes=new URLSearchParams(window.location.search).getAll('r');
+    var codes=new URLSearchParams(window.location.search).getAll('r').slice(0,MAX_REVIEWS);
     var decoded=codes.map(decodeReview).filter(Boolean);
     if(decoded.length>0){setPanelReviews(decoded);setMode('panel');}
   },[]);
@@ -484,14 +535,14 @@ function App(){
     if(panelReviews.length===0){window.history.replaceState(null,'',window.location.pathname);return;}
     var params=new URLSearchParams();
     panelReviews.forEach(function(r){
-      params.append('r',encodeReview({v:1,n:r.name,ro:r.role,a:r.assessor,d:r.date,s:compactScores(r.scores)}));
+      params.append('r',encodeReview(reviewToPayload(r)));
     });
     window.history.replaceState(null,'',window.location.pathname+'?'+params.toString());
   },[panelReviews,mode]);
 
   var activeScores=mode==="example"?scores:blankScores;
   var isExample=mode==="example";
-  var totalScore=0; Object.keys(activeScores).forEach(function(k){totalScore+=Math.max(0,activeScores[k]);});
+  var totalScore=getReviewerTotal({scores:activeScores}).score;
   var tier=getRiskTier(totalScore);
   var flagsHit=CATEGORIES.filter(function(c){return activeScores[c.id]>0;}).length;
   var visibleCategories=selectedStage==="all"?CATEGORIES:CATEGORIES.filter(function(c){return c.filterStages.includes(selectedStage);});
@@ -506,10 +557,10 @@ function App(){
     var r={}; CATEGORIES.forEach(function(c){r[c.id]=-1;}); setBlankScores(r);
     var rn={}; CATEGORIES.forEach(function(c){rn[c.id]="";}); setNotes(rn);
     setCandidateName(""); setCandidateRole("");
-    setAssessor(""); setAssessDate(new Date().toLocaleDateString('en-CA'));
+    setAssessor(""); setAssessDate(todayISO());
   }
   function handleCopyReviewLink(){
-    var payload={v:1,n:candidateName,ro:candidateRole,a:assessor,d:assessDate,s:compactScores(blankScores)};
+    var payload=reviewToPayload({name:candidateName,role:candidateRole,assessor:assessor,date:assessDate,scores:blankScores});
     var code=encodeReview(payload);
     var baseUrl=window.location.href.split('?')[0];
     var url=baseUrl+'?r='+code;
@@ -551,22 +602,17 @@ function App(){
         :e("div",null,
 
           // Risk summary
-          e("div",{style:{display:"grid",gridTemplateColumns:"auto 1fr auto",gap:32,alignItems:"center",background:"linear-gradient(135deg, "+tier.bg+"11, "+tier.bg+"08)",border:"1px solid "+tier.color+"33",borderRadius:14,padding:"20px 28px",marginBottom:28}},
-            e(GaugeRing,{score:totalScore,max:CATEGORY_MAX}),
-            e("div",null,
-              e("div",{style:{display:"flex",alignItems:"center",gap:12,marginBottom:6}},
-                e("span",{style:{display:"inline-block",padding:"4px 14px",borderRadius:20,background:tier.color,color:"#fff",fontSize:13,fontWeight:800,letterSpacing:"0.05em"}},tier.level+" RISK"),
-                mode==="example"?e("span",{style:{fontSize:14,color:"#94a3b8",fontWeight:500}},"Flagged Candidate \u00b7 Senior Software Engineer"):
-                  candidateName?e("span",{style:{fontSize:14,color:"#94a3b8",fontWeight:500}},candidateName+(candidateRole?" \u00b7 "+candidateRole:"")):null
-              ),
-              e("p",{style:{fontSize:14,color:"#cbd5e1",lineHeight:1.5}},tier.action),
-              mode==="assess"&&(assessor||assessDate)?e("p",{style:{marginTop:6,fontSize:12,color:"#64748b"}},"Assessed by: "+(assessor||"\u2014")+" \u00b7 Date: "+(assessDate||"\u2014")):null,
-              mode==="example"?e("p",{style:{marginTop:8,fontSize:12,color:"#64748b",lineHeight:1.4}},"This example shows a confirmed DPRK IT worker fraud attempt with red flags across all protocol stages. The candidate scored 169/196 \u2014 near-maximum risk across every category."):null
-            ),
-            e("div",{style:{textAlign:"center"}},
+          e(RiskSummary,{score:totalScore,max:CATEGORY_MAX,tier:tier,marginBottom:28,
+            badge:(mode==="example"?e("span",{style:{fontSize:14,color:"#94a3b8",fontWeight:500}},"Flagged Candidate \u00b7 Senior Software Engineer"):
+              candidateName?e("span",{style:{fontSize:14,color:"#94a3b8",fontWeight:500}},candidateName+(candidateRole?" \u00b7 "+candidateRole:"")):null),
+            right:e("div",{style:{textAlign:"center"}},
               e("div",{style:{fontSize:11,color:"#64748b",textTransform:"uppercase",letterSpacing:"0.08em",fontWeight:600}},"Flags Hit"),
               e("div",{style:{fontSize:32,fontWeight:900,color:tier.color}},flagsHit),
               e("div",{style:{fontSize:11,color:"#64748b"}},"of "+CATEGORIES.length)
+            )},
+            e(React.Fragment,null,
+              mode==="assess"&&(assessor||assessDate)?e("p",{style:{marginTop:6,fontSize:12,color:"#64748b"}},"Assessed by: "+(assessor||"\u2014")+" \u00b7 Date: "+(assessDate||"\u2014")):null,
+              mode==="example"?e("p",{style:{marginTop:8,fontSize:12,color:"#64748b",lineHeight:1.4}},"This example shows a confirmed DPRK IT worker fraud attempt with red flags across all protocol stages. The candidate scored 169/196 \u2014 near-maximum risk across every category."):null
             )
           ),
 
@@ -582,9 +628,8 @@ function App(){
 
           // Tier legend
           e("div",{className:"no-print",style:{display:"grid",gridTemplateColumns:"repeat(4, 1fr)",gap:10,marginBottom:24}},
-            RISK_TIERS.map(function(t,i){
-              var prevMax=i>0?RISK_TIERS[i-1].max:-1;
-              var active=totalScore<=t.max&&totalScore>prevMax;
+            RISK_TIERS.map(function(t){
+              var active=t.level===tier.level;
               return e("div",{key:t.level,style:{padding:"10px 14px",borderRadius:8,border:"1px solid "+t.color+"33",background:active?t.color+"22":"#0f172a",opacity:active?1:0.5,transition:"all 0.3s ease"}},
                 e("div",{style:{fontSize:11,fontWeight:800,color:t.color,letterSpacing:"0.06em"}},t.level),
                 e("div",{style:{fontSize:12,color:"#64748b",marginTop:2}},t.max<999?"0\u2013"+t.max:"121+"," pts")
@@ -594,10 +639,7 @@ function App(){
 
           // Stage filter tabs
           e("div",{className:"no-print",style:{display:"flex",gap:8,marginBottom:16,flexWrap:"wrap"}},
-            [["all","All Stages"],["prescreen","Prescreen"],["interview","Interview"],["offer","Offer"],["background","Background Check"]].map(function(pair){
-              var val=pair[0],label=pair[1];
-              return e("button",{key:val,onClick:function(){setSelectedStage(val);},style:{padding:"6px 14px",borderRadius:6,border:"1px solid #334155",background:selectedStage===val?"#1e40af":"#0f172a",color:selectedStage===val?"#fff":"#94a3b8",cursor:"pointer",fontSize:13,fontWeight:600,transition:"all 0.15s"}},label);
-            })
+            e(StageTabs,{selected:selectedStage,onSelect:setSelectedStage})
           ),
 
           // Category cards
