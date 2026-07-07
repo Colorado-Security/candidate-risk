@@ -50,16 +50,18 @@ Sixteen categories span four hiring stages. Each category includes a **Not Asses
 ## Development
 
 ```bash
-npm install            # install dev dependencies (first time only)
-pre-commit install     # activate pre-commit hook (first time only)
+npm install                      # install dev dependencies (first time only)
+npx playwright install chromium  # install the test browser (first time only)
+pre-commit install               # activate pre-commit hook (first time only)
 
 npm run lint           # run all linters (HTML + JS + Actions)
 npm run lint:html      # HTMLHint only
-npm run lint:js        # ESLint only (lints inline <script> via eslint-plugin-html)
+npm run lint:js        # ESLint (inline <script> via eslint-plugin-html, plus tests)
 npm run lint:actions   # actionlint only (GitHub Actions workflows)
+npm test               # Playwright smoke tests
 ```
 
-The pre-commit hook runs all three linters on every commit (actionlint for `.yml` files, HTMLHint + ESLint for `.html` files).
+The pre-commit hook runs the linters on every commit (actionlint for `.yml` files, HTMLHint + ESLint for `.html` files). Lint and tests also run in CI on every push and pull request.
 
 ## Security
 
